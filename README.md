@@ -1,7 +1,11 @@
 # Database Resilience: Replicas, Pooling, Slow Queries
 
+## Overview
+
 "Production is slow at 2am." This is a small shop backend on Postgres with the usual 2am problems
-planted in it, the tools to diagnose them, and the fixes:
+planted in it, the tools to diagnose them, and the fixes.
+
+## Features
 
 - **Indexes and query rewrites** for a missing index, an expression the index can't serve, and N+1
   queries.
@@ -32,6 +36,37 @@ shop.revenue_report()                      # replica, with its own SET LOCAL sta
 > contains no Postgres throughput or latency numbers.** The only numbers below come from the
 > routing simulation, which runs the real router code on a simulated clock, and are labelled as
 > such. See [Limits](#limits).
+
+## Tech stack
+
+- Python 3.11+
+- PostgreSQL 16 (`postgres:16` in `docker-compose.yml`) with a streaming replica
+- PgBouncer (`edoburu/pgbouncer` image; the pitfalls below were verified on 1.26.1)
+- psycopg 3 (`psycopg[binary]`) and `psycopg-pool`
+- FastAPI and uvicorn (`api` extra)
+- pytest and ruff (`dev` extra), Docker Compose, GitHub Actions
+
+## Project structure
+
+```
+src/dbres/
+  app.py        NaiveApp (the "before") and FixedApp (the "after") shop logic
+  api.py        FastAPI app; carries the X-Last-Write-LSN token
+  router.py     read/write routing, LSN read-your-writes, lag check, circuit breaker
+  nodes.py      Postgres node wrapper; SQLSTATE-based connection-error classification
+  schema.py     schema, deterministic seed, FIX_INDEXES, FIX_ROLE_SETTINGS
+  diagnose.py   pg_stat_statements, EXPLAIN and lock-wait reports
+bench/
+  router_sim.py           routing simulation on a simulated clock
+  results_router_sim.txt  output of the routing simulation
+  run_2am.py              Postgres before/after load test (not yet run)
+infra/
+  pgbouncer/pgbouncer.ini transaction pooling configuration
+  primary-init.sh         primary init script for the compose stack
+docker-compose.yml        primary, streaming replica, PgBouncer
+tests/                    router, API and simulation tests (no Docker); test_integration.py (compose stack)
+.github/workflows/ci.yml  ruff, then docker compose up and pytest
+```
 
 ## The 2am scenario
 
@@ -256,7 +291,11 @@ surfaced one real bug: the seed's `g * 104729` overflowed `int4` at 1M rows; it 
 `bigint` series. Docker then went away during the seed. **There are no numbers for it in this
 README, and none should be quoted until it has been run.**
 
-## Run it
+## Getting started
+
+Prerequisites: Python 3.11 or newer. The API needs the `api` extra (`pip install -e ".[api]"`).
+Docker with Compose is needed for the integration tests and the load test; the routing tests and
+the simulation run without it.
 
 ```bash
 pip install -e ".[dev]"
@@ -352,3 +391,7 @@ integration tests run there rather than skip.
 - `max_connections=50` is deliberately small to make the exhaustion easy to reproduce.
 - Other benchmarks were running on this machine at the same time. Any future absolute timings will
   be noisy; compare naive and fixed rather than reading the absolute values.
+
+## License
+
+MIT, as declared in `pyproject.toml`.
