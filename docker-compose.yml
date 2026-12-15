@@ -1,0 +1,91 @@
+# Postgres primary + streaming replica + pgbouncer, for the "2am" scenario.
+#   docker compose up -d        (project name is pinned below so it never clashes with other stacks)
+#
+# Host ports: primary 55432, replica 55433, pgbouncer 56432.
+name: dbres17
+
+x-pg-common: &pg-common
+  image: postgres:16
+  environment:
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: postgres
+    POSTGRES_DB: shop
+
+services:
+  primary:
+    <<: *pg-common
+    container_name: dbres17-primary
+    ports: ["55432:5432"]
+    # max_connections is deliberately small (like a small managed instance) so that
+    # connection-per-request exhaustion is easy to reproduce.
+    command: >
+      postgres
+      -c max_connections=50
+      -c shared_buffers=256MB
+      -c wal_level=replica
+      -c max_wal_senders=5
+      -c wal_keep_size=512MB
+      -c shared_preload_libraries=pg_stat_statements
+      -c pg_stat_statements.track=all
+      -c track_io_timing=on
+      -c log_min_duration_statement=500
+      -c log_lock_waits=on
+      -c deadlock_timeout=200ms
+    volumes:
+      - ./infra/primary-init.sh:/docker-entrypoint-initdb.d/00-replication.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  replica:
+    image: postgres:16
+    container_name: dbres17-replica
+    user: postgres
+    ports: ["55433:5432"]
+    environment:
+      PGPASSWORD: replpass
+    depends_on:
+      primary: { condition: service_healthy }
+    # Clone the primary with pg_basebackup on first boot (-R writes standby.signal +
+    # primary_conninfo), then run as a hot standby.
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -e
+        export PGDATA=/var/lib/postgresql/data/pgdata
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          rm -rf "$$PGDATA"/* || true
+          until pg_basebackup -h primary -U replicator -D "$$PGDATA" -Fp -Xs -R -c fast; do
+            echo "waiting for primary..."; sleep 1;
+          done
+          chmod 0700 "$$PGDATA"
+        fi
+        exec postgres -D "$$PGDATA" \
+          -c hot_standby=on \
+          -c hot_standby_feedback=on \
+          -c max_standby_streaming_delay=30s \
+          -c max_connections=100 \
+          -c shared_buffers=256MB \
+          -c shared_preload_libraries=pg_stat_statements \
+          -c pg_stat_statements.track=all \
+          -c track_io_timing=on
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: dbres17-pgbouncer
+    ports: ["56432:6432"]
+    depends_on:
+      primary: { condition: service_healthy }
+      replica: { condition: service_healthy }
+    volumes:
+      - ./infra/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./infra/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    entrypoint: ["/usr/bin/pgbouncer"]
+    command: ["/etc/pgbouncer/pgbouncer.ini"]

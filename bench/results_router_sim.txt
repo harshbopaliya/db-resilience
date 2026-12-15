@@ -1,0 +1,16 @@
+simulated: 200 req/s for 180 s; 20% write-then-read-own-data, 80% plain reads;
+replica lag 5-40 ms normally, 3 s during t=(60.0, 90.0), replica unreachable during t=(120.0, 150.0).
+Runs the real Router/NaiveRouter code on a simulated clock; no Postgres involved.
+
+router        phase             reads stale own-write reads failed reads  reads on primary  plain reads >1 s stale
+primary-only  normal            23797                0/4833            0            100.0%                       0
+primary-only  lag spike (3 s)    5937                0/1210            0            100.0%                       0
+primary-only  replica down       6127                0/1245            0            100.0%                       0
+naive-split   normal            23797             4411/4832            1              0.0%                     480
+naive-split   lag spike (3 s)    5937             1210/1210            0              0.0%                    4575
+naive-split   replica down       6127                   0/0         6127              0.0%                       0
+lag-aware     normal            23797                0/4833            0              2.6%                       1
+lag-aware     lag spike (3 s)    5937                0/1210            0             96.9%                      31
+lag-aware     replica down       6127                0/1245            0            100.0%                       0
+              router decisions: {'replica': 19078, 'write': 7288, 'ryw_waited': 4277, 'ryw_fallback': 1344, 'lag': 5023, 'replica_error': 9, 'replica_down': 6130}
+              time spent waiting for the replica on read-your-writes reads: 151.4 s total over 7288 such reads (20.8 ms mean)
